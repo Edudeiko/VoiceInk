@@ -67,9 +67,14 @@ local: check setup
 	if [ -n "$$SIGNING_IDENTITY" ] && [ "$$SIGNING_IDENTITY" != "-" ]; then \
 		SIGNING_REQUIRED=YES; \
 		echo "Using stable local signing identity: $$SIGNING_IDENTITY"; \
+		ENTITLEMENTS="$(LOCAL_DERIVED_DATA)/VoiceInk.strict.entitlements"; \
+		mkdir -p "$(LOCAL_DERIVED_DATA)"; \
+		cp "$(CURDIR)/VoiceInk/VoiceInk.local.entitlements" "$$ENTITLEMENTS"; \
+		/usr/libexec/PlistBuddy -c "Delete :com.apple.security.cs.disable-library-validation" "$$ENTITLEMENTS" >/dev/null 2>&1 || true; \
 	else \
 		SIGNING_IDENTITY="-"; \
 		SIGNING_REQUIRED=NO; \
+		ENTITLEMENTS="$(CURDIR)/VoiceInk/VoiceInk.local.entitlements"; \
 		echo "Using ad-hoc signing (permissions may need approval after rebuilds)"; \
 	fi; \
 	xcodebuild -project VoiceInk.xcodeproj -scheme VoiceInk -configuration Release \
@@ -79,11 +84,27 @@ local: check setup
 		CODE_SIGNING_REQUIRED="$$SIGNING_REQUIRED" \
 		CODE_SIGNING_ALLOWED=YES \
 		DEVELOPMENT_TEAM="" \
-		CODE_SIGN_ENTITLEMENTS="$(CURDIR)/VoiceInk/VoiceInk.local.entitlements" \
+		CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
+		CODE_SIGN_ENTITLEMENTS="$$ENTITLEMENTS" \
 		SWIFT_ACTIVE_COMPILATION_CONDITIONS='$$(inherited) LOCAL_BUILD' \
 		-skipPackagePluginValidation \
 		-skipMacroValidation \
-		build
+		build || exit 1; \
+	if [ "$$SIGNING_REQUIRED" = "YES" ]; then \
+		APP_PATH="$(LOCAL_DERIVED_DATA)/Build/Products/Release/VoiceInk.app"; \
+		SPARKLE="$$APP_PATH/Contents/Frameworks/Sparkle.framework"; \
+		echo "Re-signing Sparkle helpers and app with $$SIGNING_IDENTITY..."; \
+		for TARGET in "$$SPARKLE/Versions/B/XPCServices/Downloader.xpc" "$$SPARKLE/Versions/B/XPCServices/Installer.xpc" "$$SPARKLE/Versions/B/Updater.app" "$$SPARKLE/Versions/B/Autoupdate"; do \
+			codesign --force --options runtime --timestamp=none --preserve-metadata=entitlements,identifier -s "$$SIGNING_IDENTITY" "$$TARGET" || exit 1; \
+		done; \
+		codesign --force --options runtime --timestamp=none --preserve-metadata=identifier -s "$$SIGNING_IDENTITY" "$$SPARKLE" || exit 1; \
+		codesign --force --options runtime --timestamp=none --entitlements "$$ENTITLEMENTS" -s "$$SIGNING_IDENTITY" "$$APP_PATH" || exit 1; \
+		codesign --verify --deep --strict "$$APP_PATH" || exit 1; \
+		if codesign -d --entitlements - "$$APP_PATH" 2>/dev/null | grep -qE 'get-task-allow|disable-library-validation'; then \
+			echo "Error: signed app still carries a debug or library-validation entitlement"; exit 1; \
+		fi; \
+		echo "Signature verified: hardened runtime, no debug entitlements"; \
+	fi
 	@APP_PATH="$(LOCAL_DERIVED_DATA)/Build/Products/Release/VoiceInk.app" && \
 	if [ -d "$$APP_PATH" ]; then \
 		echo "Copying VoiceInk.app to ~/Downloads..."; \
